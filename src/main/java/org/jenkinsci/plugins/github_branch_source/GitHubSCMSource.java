@@ -1242,7 +1242,10 @@ public class GitHubSCMSource extends AbstractGitSCMSource {
                 .format(
                         "%n    Checking pull request %s%n",
                         HyperlinkNote.encodeTo(pr.getHtmlUrl().toString(), "#" + number));
-        boolean fork = !ghRepository.getOwner().equals(pr.getHead().getUser());
+        // Compare repository identity, not owner: a same-owner fork is still a different
+        // repository and must be treated as a fork.
+        GHRepository prHeadRepo = pr.getHead().getRepository();
+        boolean fork = prHeadRepo == null || prHeadRepo.getId() != ghRepository.getId();
         if (strategies.get(fork).isEmpty()) {
             if (fork) {
                 listener.getLogger().format("    Submitted from fork, skipping%n%n");
@@ -1437,8 +1440,10 @@ public class GitHubSCMSource extends AbstractGitSCMSource {
                 try {
                     GHPullRequest pr = ghRepository.getPullRequest(number);
                     if (pr != null) {
-                        boolean fork =
-                                !ghRepository.getOwner().equals(pr.getHead().getUser());
+                        // Compare repository identity, not owner: a same-owner fork is still a
+                        // different repository and must be treated as a fork.
+                        GHRepository prHeadRepo = pr.getHead().getRepository();
+                        boolean fork = prHeadRepo == null || prHeadRepo.getId() != ghRepository.getId();
                         Set<ChangeRequestCheckoutStrategy> strategies;
                         if (context.wantPRs()) {
                             strategies = fork ? context.forkPRStrategies() : context.originPRStrategies();

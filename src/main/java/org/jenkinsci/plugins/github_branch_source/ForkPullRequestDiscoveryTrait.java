@@ -289,8 +289,10 @@ public class ForkPullRequestDiscoveryTrait extends SCMSourceTrait {
         /** {@inheritDoc} */
         @Override
         protected boolean checkTrusted(@NonNull GitHubSCMSourceRequest request, @NonNull PullRequestSCMHead head) {
+            String loginForTrustCheck = head.getLoginForTrustCheck();
             return !head.getOrigin().equals(SCMHeadOrigin.DEFAULT)
-                    && request.getCollaboratorNames().contains(head.getSourceOwner());
+                    && loginForTrustCheck != null
+                    && request.getCollaboratorNames().contains(loginForTrustCheck);
         }
 
         /** Our descriptor. */
@@ -323,8 +325,9 @@ public class ForkPullRequestDiscoveryTrait extends SCMSourceTrait {
         @Override
         protected boolean checkTrusted(@NonNull GitHubSCMSourceRequest request, @NonNull PullRequestSCMHead head)
                 throws IOException, InterruptedException {
-            if (!head.getOrigin().equals(SCMHeadOrigin.DEFAULT)) {
-                GHPermissionType permission = request.getPermissions(head.getSourceOwner());
+            String loginForTrustCheck = head.getLoginForTrustCheck();
+            if (!head.getOrigin().equals(SCMHeadOrigin.DEFAULT) && loginForTrustCheck != null) {
+                GHPermissionType permission = request.getPermissions(loginForTrustCheck);
                 switch (permission) {
                     case ADMIN:
                     case WRITE:

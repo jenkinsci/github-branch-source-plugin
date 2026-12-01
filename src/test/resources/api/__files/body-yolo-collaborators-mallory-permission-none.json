@@ -1,0 +1,21 @@
+{
+    "permission": "none",
+    "user": {
+        "login": "mallory",
+        "id": 90000001,
+        "avatar_url": "https://avatars.githubusercontent.com/u/90000001?v=3",
+        "gravatar_id": "",
+        "url": "https://api.github.com/users/mallory",
+        "html_url": "https://github.com/mallory",
+        "type": "User",
+        "site_admin": false,
+        "permissions": {
+            "admin": false,
+            "maintain": false,
+            "push": false,
+            "triage": false,
+            "pull": false
+        }
+    },
+    "role_name": "none"
+}

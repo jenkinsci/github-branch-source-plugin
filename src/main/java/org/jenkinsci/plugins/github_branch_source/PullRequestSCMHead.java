@@ -24,9 +24,11 @@
 
 package org.jenkinsci.plugins.github_branch_source;
 
+import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import hudson.Extension;
+import java.io.IOException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -59,6 +61,18 @@ public class PullRequestSCMHead extends SCMHead implements ChangeRequestSCMHead2
     private final String sourceRepo;
     private final String sourceBranch;
     private final SCMHeadOrigin origin;
+    /**
+     * Login of the GitHub user who actually opened the pull request, as opposed to
+     * {@link #sourceOwner}, which is the owner of the head repository and can be an
+     * organization shared with the base repository for a same-owner fork. See
+     * {@link #getLoginForTrustCheck()}.
+     */
+    private String sourceAuthorLogin;
+    /**
+     * {@code true} if this is a fork whose head repository is owned by the same user/org as the
+     * base repository. Not final: {@code false} for legacy migrated data.
+     */
+    private boolean sameOwnerFork;
     /** Only populated if de-serializing instances. */
     private transient Metadata metadata;
 
@@ -71,6 +85,8 @@ public class PullRequestSCMHead extends SCMHead implements ChangeRequestSCMHead2
         this.sourceRepo = copy.sourceRepo;
         this.sourceBranch = copy.sourceBranch;
         this.origin = copy.origin;
+        this.sourceAuthorLogin = copy.sourceAuthorLogin;
+        this.sameOwnerFork = copy.sameOwnerFork;
         this.metadata = copy.metadata;
     }
 
@@ -85,14 +101,25 @@ public class PullRequestSCMHead extends SCMHead implements ChangeRequestSCMHead2
         this.sourceOwner = repository == null ? null : repository.getOwnerName();
         this.sourceRepo = repository == null ? null : repository.getName();
         this.sourceBranch = pr.getHead().getRef();
+        try {
+            this.sourceAuthorLogin = pr.getUser() == null ? null : pr.getUser().getLogin();
+        } catch (IOException e) {
+            // Fail closed: without a known author, trust checks treat this head as untrusted.
+            LOGGER.log(Level.WARNING, "Could not determine pull request author for #" + pr.getNumber(), e);
+            this.sourceAuthorLogin = null;
+        }
 
-        if (pr.getRepository().getOwnerName().equalsIgnoreCase(sourceOwner)) {
+        // Compare repository identity, not just owner name: GitHub allows forking a repository
+        // within the same owner/org, so an owner-name match does not imply the head is the base repo.
+        if (repository != null && repository.getId() == pr.getRepository().getId()) {
             this.origin = SCMHeadOrigin.DEFAULT;
         } else {
             // if the forked repo name differs from the upstream repo name
             this.origin = pr.getBase().getRepository().getName().equalsIgnoreCase(sourceRepo)
                     ? new SCMHeadOrigin.Fork(this.sourceOwner)
                     : new SCMHeadOrigin.Fork(repository == null ? this.sourceOwner : repository.getFullName());
+            this.sameOwnerFork = this.sourceOwner != null
+                    && this.sourceOwner.equalsIgnoreCase(pr.getRepository().getOwnerName());
         }
     }
 
@@ -195,6 +222,45 @@ public class PullRequestSCMHead extends SCMHead implements ChangeRequestSCMHead2
 
     public String getSourceOwner() {
         return sourceOwner;
+    }
+
+    /**
+     * Returns the login of the GitHub user who opened the pull request, or {@code null} if
+     * unknown (e.g. legacy migrated data).
+     *
+     * @return the PR author's login, or {@code null} if unknown.
+     */
+    @CheckForNull
+    public String getSourceAuthorLogin() {
+        return sourceAuthorLogin;
+    }
+
+    /**
+     * Escape hatch: if {@code true}, a fork owned by a different account is trusted by its owner
+     * (pre-SECURITY-3876 behavior) instead of the PR author. Trade-off: the default
+     * TRUST_FORK_OWNER = false , trusts an untrusted fork owner if a trusted user opens the PR from it;
+     * Same-org forks always use the PR author regardless of this flag - see {@link #getLoginForTrustCheck()}.
+     */
+    @SuppressFBWarnings(value = "MS_SHOULD_BE_FINAL", justification = "Non-final for modification from script console")
+    public static boolean TRUST_FORK_OWNER = Boolean.getBoolean(PullRequestSCMHead.class.getName() + ".trustForkOwner");
+
+    /**
+     * Returns the login whose trust governs the content of this pull request's head.
+     * <ul>
+     *   <li>Fork owned by the base repository's owner (same-org fork): the PR author, since the
+     *       shared owner/org login would otherwise match the base repository itself. Other accounts
+     *       that can push to the fork (e.g. whoever created it) are deliberately not checked: by
+     *       opening the pull request the PR author vouches for them.</li>
+     *   <li>Fork owned by a different account: the PR author, by default, for the same reason - by
+     *       opening the pull request the PR author vouches for the branch, whoever else can push to it.
+     *       If {@link #TRUST_FORK_OWNER} is set, the head repository owner is checked instead, as
+     *       that account controls what gets pushed to the fork (restores the pre-SECURITY-3876
+     *       behavior; see the flag's javadoc for the trade-off).</li>
+     * </ul>
+     */
+    @CheckForNull
+    public String getLoginForTrustCheck() {
+        return sameOwnerFork || !TRUST_FORK_OWNER ? sourceAuthorLogin : sourceOwner;
     }
 
     public String getSourceBranch() {

@@ -28,13 +28,22 @@ package org.jenkinsci.plugins.github_branch_source;
 import static java.util.concurrent.TimeUnit.MILLISECONDS;
 import static java.util.concurrent.TimeUnit.MINUTES;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 
 import java.io.IOException;
+import java.util.Collections;
+import java.util.EnumSet;
+import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import jenkins.scm.api.SCMEvent;
 import jenkins.scm.api.SCMEvents;
+import jenkins.scm.api.SCMHead;
 import jenkins.scm.api.SCMHeadEvent;
+import jenkins.scm.api.SCMHeadOrigin;
+import jenkins.scm.api.SCMRevision;
 import jenkins.scm.api.SCMSourceEvent;
+import jenkins.scm.api.mixin.ChangeRequestCheckoutStrategy;
 import org.apache.commons.io.IOUtils;
 import org.awaitility.Awaitility;
 import org.jenkinsci.plugins.github.extension.GHSubscriberEvent;
@@ -43,6 +52,7 @@ import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.ClassRule;
 import org.junit.Test;
+import org.jvnet.hudson.test.Issue;
 import org.jvnet.hudson.test.JenkinsRule;
 import org.jvnet.hudson.test.TestExtension;
 
@@ -156,6 +166,53 @@ public class EventsTest {
     }
 
     @Test
+    @Issue("SECURITY-3876")
+    public void given_ghPullRequestEventOpenedFromOrigin_then_headDiscoveredAsOrigin() throws Exception {
+        // Sanity/contrast case: base and head are the SAME repository (no fork at all). This
+        // must still be discovered as an origin PR
+        PullRequestGHEventSubscriber subscriber = new PullRequestGHEventSubscriber();
+
+        firedEventType = SCMEvent.Type.CREATED;
+        ghEvent = callOnEvent(subscriber, "EventsTest/pullRequestEventCreated.json");
+        waitAndAssertReceived(true);
+
+        GitHubSCMSource source = new GitHubSCMSource("baxterthehacker", "public-repo", null, false);
+        source.setTraits(Collections.singletonList(
+                new OriginPullRequestDiscoveryTrait(EnumSet.of(ChangeRequestCheckoutStrategy.MERGE))));
+
+        Map<SCMHead, SCMRevision> heads =
+                TestSCMEventListener.getLastHeadEvent().heads(source);
+
+        assertFalse("origin PR must be discovered", heads.isEmpty());
+        SCMHead head = heads.keySet().iterator().next();
+        assertTrue("origin PR must not be classified as a fork", head.getOrigin() == SCMHeadOrigin.DEFAULT);
+    }
+
+    @Test
+    @Issue("SECURITY-3876")
+    public void given_ghPullRequestEventOpenedFromSameOrgFork_then_headSkippedUnderOriginOnlyConfig() throws Exception {
+        // PR head repo is "baxterthehacker/public-repo-fork" - same owner as the origin
+        // "baxterthehacker/public-repo", but a distinct repository id. With only origin PR
+        // discovery configured (no fork trait), the webhook-driven discovery path
+        // (PullRequestGHEventSubscriber) must recognize this as a fork and skip it, not sweep
+        // it in under originPRStrategies() because the owner names happen to match.
+        PullRequestGHEventSubscriber subscriber = new PullRequestGHEventSubscriber();
+
+        firedEventType = SCMEvent.Type.CREATED;
+        ghEvent = callOnEvent(subscriber, "EventsTest/pullRequestEventCreatedSameOrgFork.json");
+        waitAndAssertReceived(true);
+
+        GitHubSCMSource source = new GitHubSCMSource("baxterthehacker", "public-repo", null, false);
+        source.setTraits(Collections.singletonList(
+                new OriginPullRequestDiscoveryTrait(EnumSet.of(ChangeRequestCheckoutStrategy.MERGE))));
+
+        Map<SCMHead, SCMRevision> heads =
+                TestSCMEventListener.getLastHeadEvent().heads(source);
+
+        assertTrue("same-org fork PR must be skipped, not discovered as an origin PR", heads.isEmpty());
+    }
+
+    @Test
     public void given_ghRepositoryEventCreatedFromFork_then_createdSourceEventFired() throws Exception {
         GitHubRepositoryEventSubscriber subscriber = new GitHubRepositoryEventSubscriber();
 
@@ -225,8 +282,10 @@ public class EventsTest {
     public static class TestSCMEventListener extends jenkins.scm.api.SCMEventListener {
 
         private static boolean eventReceived = false;
+        private static SCMHeadEvent<?> lastHeadEvent;
 
         public void onSCMHeadEvent(SCMHeadEvent<?> event) {
+            lastHeadEvent = event;
             receiveEvent(event.getType(), event.getOrigin());
         }
 
@@ -247,6 +306,11 @@ public class EventsTest {
 
         public static void setReceived(boolean received) {
             eventReceived = received;
+            lastHeadEvent = null;
+        }
+
+        public static SCMHeadEvent<?> getLastHeadEvent() {
+            return lastHeadEvent;
         }
 
         public static void awaitUntilReceived() {
