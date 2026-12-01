@@ -19,9 +19,12 @@
         </dd>
         <dt>Collaborators</dt>
         <dd>
-            Pull requests from <a href="https://developer.github.com/v3/repos/collaborators/" target="_blank">collaborators</a>
-            to the origin repository will be treated as trusted, all other pull requests from fork repositories
-            will be treated as untrusted.
+            Pull requests opened by <a href="https://developer.github.com/v3/repos/collaborators/" target="_blank">collaborators</a>
+            of the origin repository will be treated as trusted, all other pull requests from fork repositories
+            will be treated as untrusted. The user who opened the pull request is checked, not the fork owner.
+            <strong>NOTE:</strong> other users may also be able to push to the pull request branch, for example
+            whoever created the fork. Those users are not checked, so by opening the pull request the user vouches
+            for every user who can push to the fork.
             Note that if credentials used by Jenkins for scanning the repository does not have permission to
             query the list of collaborators to the origin repository then only the origin account will be treated
             as trusted - i.e. this will fall back to <code>Nobody</code>.
@@ -34,8 +37,11 @@
         </dd>
         <dt>From users with Admin or Write permission</dt>
         <dd>
-            Pull requests forks will be treated as trusted if and only if the fork owner has either Admin or Write
-            permissions on the origin repository.
+            Pull requests from forks will be treated as trusted if and only if the user who opened the pull request
+            (not the fork owner) has either Admin or Write permissions on the origin repository.
+            <strong>NOTE:</strong> other users may also be able to push to the pull request branch, for example
+            whoever created the fork. Those users are not checked, so by opening the pull request the user vouches
+            for every user who can push to the fork.
             <strong>This is the recommended policy.</strong>
             Note that this strategy requires the
             <a href="https://developer.github.com/v3/repos/collaborators/#review-a-users-permission-level" target="_blank">Review
@@ -43,4 +49,13 @@
             is the same as trusting <strong>Nobody</strong>.
         </dd>
     </dl>
+    <p>
+        <strong>NOTE:</strong> for a fork owned by a different account than the origin repository, checking the
+        pull request author instead of the fork owner can be reverted to the pre-SECURITY-3876 behavior - checking
+        the fork owner - with the Java system property
+        <code>org.jenkinsci.plugins.github_branch_source.PullRequestSCMHead.trustForkOwner=true</code>. This
+        restores the previous risk that an untrusted user can open a pull request from a trusted user's fork branch
+        and have it treated as trusted; it does not affect forks owned by the same account/org as the origin
+        repository, which always check the pull request author.
+    </p>
 </div>

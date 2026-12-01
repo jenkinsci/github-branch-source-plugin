@@ -294,7 +294,10 @@ public class PullRequestGHEventSubscriber extends GHEventsSubscriber {
                 return Collections.emptyMap();
             }
 
-            boolean fork = !src.getRepoOwner().equalsIgnoreCase(prOwnerName);
+            // Compare repository identity, not owner: a same-owner fork is still a different
+            // repository and must be treated as a fork.
+            GHRepository prHeadRepo = ghPullRequest.getHead().getRepository();
+            boolean fork = prHeadRepo == null || prHeadRepo.getId() != repo.getId();
 
             Map<SCMHead, SCMRevision> result = new HashMap<>();
             GitHubSCMSourceContext context =

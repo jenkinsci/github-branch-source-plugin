@@ -62,8 +62,11 @@ import hudson.security.SecurityRealm;
 import hudson.util.FormValidation;
 import hudson.util.ListBoxModel;
 import hudson.util.LogTaskListener;
+import hudson.util.StreamTaskListener;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -965,5 +968,62 @@ public class GitHubSCMSourceTest extends GitSCMSourceBase {
         assertFalse("user123-_org456".matches(GitHubSCMSource.VALID_GITHUB_USER_NAME));
         assertFalse("user123_org456-code789".matches(GitHubSCMSource.VALID_GITHUB_USER_NAME));
         assertFalse("user123_org456_code789".matches(GitHubSCMSource.VALID_GITHUB_USER_NAME));
+    }
+
+    @Test
+    @Issue("SECURITY-3876")
+    public void fetchSkipsSameOrgForkPullRequestWhenOnlyOriginPRsConfigured() throws Exception {
+        // PR head repo is "cloudbeers/yolo-fork" - same owner as the origin "cloudbeers/yolo",
+        // but a distinct repository id. With only origin PR discovery configured (no fork
+        // trait), this must be recognized as a fork and skipped entirely, not swept in under
+        // originPRStrategies() because the owner names happen to match.
+        source.setTraits(Collections.singletonList(
+                new OriginPullRequestDiscoveryTrait(EnumSet.of(ChangeRequestCheckoutStrategy.MERGE))));
+        githubApi.stubFor(get(urlMatching("(/api/v3)?/repos/cloudbeers/yolo/pulls\\?state=open"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json; charset=utf-8")
+                        .withBodyFile("body-yolo-pulls-same-org-fork.json")));
+
+        SCMHeadObserver.Collector collector = SCMHeadObserver.collect();
+        source.fetch(null, collector, null, null);
+
+        assertTrue(
+                "same-org fork PR must be skipped, not discovered as an origin PR",
+                collector.result().isEmpty());
+    }
+
+    @Test
+    @Issue("SECURITY-3876")
+    public void fetchDoesNotTrustSameOrgForkPullRequestFromNonCollaborator() throws Exception {
+        // PR head repo is "cloudbeers/yolo-fork", a same-org fork of "cloudbeers/yolo", and the
+        // PR author is "mallory", who has no write access. With a fork trait configured and
+        // TrustPermission selected, this PR must be discovered (it's a fork, built like any other
+        // fork), but as untrusted: the probe runs against the trusted target branch
+        // (head.getTarget()) rather than the PR's own content, and the scan log records it as
+        // not trusted - even though the fork is owned by the base repo's own org ("cloudbeers").
+        source.setTraits(Collections.singletonList(new ForkPullRequestDiscoveryTrait(
+                EnumSet.of(ChangeRequestCheckoutStrategy.HEAD), new ForkPullRequestDiscoveryTrait.TrustPermission())));
+        githubApi.stubFor(get(urlMatching("(/api/v3)?/repos/cloudbeers/yolo/pulls\\?state=open"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json; charset=utf-8")
+                        .withBodyFile("body-yolo-pulls-same-org-fork-untrusted-author.json")));
+        githubApi.stubFor(get(urlMatching("(/api/v3)?/repos/cloudbeers/yolo/collaborators/mallory/permission"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json; charset=utf-8")
+                        .withBodyFile("body-yolo-collaborators-mallory-permission-none.json")));
+        // The scan looks up the PR author and drops the PR if the user is not found.
+        githubApi.stubFor(get(urlMatching("(/api/v3)?/users/mallory"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json; charset=utf-8")
+                        .withBodyFile("body-users-mallory.json")));
+
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        StreamTaskListener listener = new StreamTaskListener(log, StandardCharsets.UTF_8);
+        SCMHeadObserver.Collector collector = SCMHeadObserver.collect();
+        SCMSourceCriteria alwaysMatches = (probe, l) -> true;
+        source.fetch(alwaysMatches, collector, null, listener);
+
+        assertThat(collector.result().keySet(), hasSize(1));
+        assertThat(log.toString(StandardCharsets.UTF_8), containsString("(not from a trusted source)"));
     }
 }
