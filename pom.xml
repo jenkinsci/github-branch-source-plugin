@@ -34,8 +34,8 @@
     <gitHubRepo>jenkinsci/${project.artifactId}-plugin</gitHubRepo>
     <hpi.compatibleSinceVersion>2.2.0</hpi.compatibleSinceVersion>
     <!-- https://www.jenkins.io/doc/developer/plugin-development/choosing-jenkins-baseline/ -->
-    <jenkins.baseline>2.541</jenkins.baseline>
-    <jenkins.version>2.584-rc38691.4314758a_11ee</jenkins.version>
+    <jenkins.baseline>2.580</jenkins.baseline>
+    <jenkins.version>2.594</jenkins.version>
     <spotless.check.skip>false</spotless.check.skip>
     <ban-commons-lang-2.skip>false</ban-commons-lang-2.skip>
     <hpi.strictBundledArtifacts>true</hpi.strictBundledArtifacts>
@@ -47,7 +47,7 @@
       <dependency>
         <groupId>io.jenkins.tools.bom</groupId>
         <artifactId>bom-${jenkins.baseline}.x</artifactId>
-        <version>6005.v4235c33d86a_5</version>
+        <version>7020.vf38cb_40380d1</version>
         <type>pom</type>
         <scope>import</scope>
       </dependency>
