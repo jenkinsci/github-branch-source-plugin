@@ -430,6 +430,17 @@ public class Connector {
         return record.getGitHub();
     }
 
+    /** Validates the current form values without reusing or populating the SCM connection pool. */
+    static @NonNull GitHub connectForValidation(@CheckForNull String apiUri, GitHubAppCredentials credentials)
+            throws IOException {
+        String endpoint = Util.fixEmptyAndTrim(apiUri);
+        GitHub github = createGitHubBuilder(endpoint != null ? endpoint : GitHubServerConfig.GITHUB_URL)
+                .withAuthorizationProvider(credentials.getAuthorizationProvider())
+                .build();
+        ApiRateLimitChecker.verifyConnection(github);
+        return github;
+    }
+
     /**
      * Creates a {@link GitHubBuilder} that can be used to build a {@link GitHub} instance.
      *

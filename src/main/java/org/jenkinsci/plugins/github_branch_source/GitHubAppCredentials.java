@@ -879,13 +879,9 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
                         .trust()
                         .build();
                 final var contextualized = gitHubAppCredential.contextualize(usageContext);
-                GitHub connect = Connector.connect(apiUri, contextualized);
-                try {
-                    return FormValidation.ok("Success, Remaining rate limit: "
-                            + connect.getRateLimit().getRemaining());
-                } finally {
-                    Connector.release(connect);
-                }
+                final GitHub connection = Connector.connectForValidation(apiUri, contextualized);
+                return FormValidation.ok("Success, Remaining rate limit: "
+                        + connection.getRateLimit().getRemaining());
             } catch (Exception e) {
                 return FormValidation.error(e, String.format(ERROR_AUTHENTICATING_GITHUB_APP, appID));
             }
