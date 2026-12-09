@@ -110,7 +110,14 @@ public class GitHubAppCredentialsDescriptorTest {
                 .withHeader("Authorization", equalTo("token test-token"))
                 .willReturn(jsonResponse(
                         """
-                        {"resources": {"core": {"limit": 5000, "remaining": 4999, "reset": %d}}}
+                        {
+                          "resources": {
+                            "core": {"limit": 5000, "remaining": 4999, "reset": %1$d},
+                            "search": {"limit": 30, "remaining": 30, "reset": %1$d},
+                            "graphql": {"limit": 5000, "remaining": 5000, "reset": %1$d},
+                            "integration_manifest": {"limit": 5000, "remaining": 5000, "reset": %1$d}
+                          }
+                        }
                         """.formatted(Instant.now().plusSeconds(3600).getEpochSecond()), 200)));
 
         GitHubAppCredentials credential = GitHubApp.createCredentials("test-credential");
