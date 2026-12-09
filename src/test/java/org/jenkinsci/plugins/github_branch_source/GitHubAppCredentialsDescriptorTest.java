@@ -1,11 +1,24 @@
 package org.jenkinsci.plugins.github_branch_source;
 
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.jsonResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlMatching;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.options;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.fail;
 
+import com.github.tomakehurst.wiremock.client.WireMock;
+import com.github.tomakehurst.wiremock.junit.WireMockRule;
 import java.net.URL;
-import java.util.Arrays;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import jenkins.model.Jenkins;
 import org.htmlunit.FailingHttpStatusCodeException;
 import org.htmlunit.HttpMethod;
@@ -27,6 +40,9 @@ public class GitHubAppCredentialsDescriptorTest {
 
     @Rule
     public final JenkinsRule j = new JenkinsRule();
+
+    @Rule
+    public final WireMockRule github = new WireMockRule(options().dynamicPort());
 
     @Before
     public void setUp() {
@@ -73,7 +89,52 @@ public class GitHubAppCredentialsDescriptorTest {
         }
     }
 
-    private Page post(String relative, String userName) throws Exception {
+    @Test
+    @Issue("https://github.com/jenkinsci/github-branch-source-plugin/issues/1579")
+    public void canCorrectOwnerWithoutChangingPrivateKey() throws Exception {
+        String apiUri = github.baseUrl();
+        github.stubFor(get("/app").willReturn(jsonResponse("{\"id\":54321}", 200)));
+        github.stubFor(get("/app/installations").willReturn(jsonResponse("""
+            [
+              {"id": 1, "account": {"login": "first-org"}, "permissions": {"metadata": "read"}},
+              {"id": 2, "account": {"login": "second-org"}, "permissions": {"metadata": "read"}}
+            ]
+            """, 200)));
+        github.stubFor(WireMock.post("/app/installations/2/access_tokens")
+                .willReturn(jsonResponse("""
+                    {"token": "test-token", "expires_at": "%s"}
+                    """.formatted(Instant.now().plusSeconds(3600)), 201)));
+        github.stubFor(get("/").withHeader("Authorization", equalTo("token test-token"))
+                .willReturn(jsonResponse("{\"rate_limit_url\":\"" + apiUri + "/rate_limit\"}", 200)));
+        github.stubFor(get("/rate_limit")
+                .withHeader("Authorization", equalTo("token test-token"))
+                .willReturn(jsonResponse(
+                        """
+                        {"resources": {"core": {"limit": 5000, "remaining": 4999, "reset": %d}}}
+                        """.formatted(Instant.now().plusSeconds(3600).getEpochSecond()), 200)));
+
+        GitHubAppCredentials credential = GitHubApp.createCredentials("test-credential");
+        Page invalid = testConnection(credential, apiUri, "missing-org");
+        assertThat(invalid.getWebResponse().getContentAsString(), containsString("missing-org"));
+        github.verify(0, postRequestedFor(urlMatching(".*/access_tokens")));
+
+        Page corrected = testConnection(credential, apiUri, "second-org");
+        assertThat(
+                corrected.getWebResponse().getContentAsString(), containsString("Success, Remaining rate limit: 4999"));
+        github.verify(1, postRequestedFor(urlEqualTo("/app/installations/2/access_tokens")));
+    }
+
+    private Page testConnection(GitHubAppCredentials credential, String apiUri, String owner) throws Exception {
+        return post(
+                DESCRIPTOR_URL,
+                "alice",
+                new NameValuePair("appID", credential.getAppID()),
+                new NameValuePair("privateKey", credential.getPrivateKey().getPlainText()),
+                new NameValuePair("apiUri", apiUri),
+                new NameValuePair("testConnectionOwner", owner));
+    }
+
+    private Page post(String relative, String userName, NameValuePair... parameters) throws Exception {
         final JenkinsRule.WebClient client;
         if (userName != null) {
             client = j.createWebClient().login(userName);
@@ -83,8 +144,10 @@ public class GitHubAppCredentialsDescriptorTest {
         client.getOptions().setThrowExceptionOnFailingStatusCode(true);
         final WebRequest request = new WebRequest(new URL(client.getContextPath() + relative), HttpMethod.POST);
         request.setAdditionalHeader("Accept", client.getBrowserVersion().getHtmlAcceptHeader());
-        request.setRequestParameters(Arrays.asList(new NameValuePair(
-                hudson.Functions.getCrumbRequestField(), hudson.Functions.getCrumb((StaplerRequest2) null))));
+        List<NameValuePair> requestParameters = new ArrayList<>(List.of(parameters));
+        requestParameters.add(new NameValuePair(
+                hudson.Functions.getCrumbRequestField(), hudson.Functions.getCrumb((StaplerRequest2) null)));
+        request.setRequestParameters(requestParameters);
         return client.getPage(request);
     }
 }
