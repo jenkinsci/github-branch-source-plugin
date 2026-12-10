@@ -27,8 +27,10 @@ package org.jenkinsci.plugins.github_branch_source;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlMatching;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsInAnyOrder;
@@ -38,6 +40,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasProperty;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.instanceOf;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.sameInstance;
 import static org.hamcrest.core.Is.is;
@@ -72,10 +75,13 @@ import java.util.logging.Level;
 import java.util.logging.Logger;
 import jenkins.branch.BranchSource;
 import jenkins.model.Jenkins;
+import jenkins.plugins.git.AbstractGitSCMSource;
 import jenkins.plugins.git.GitSCMSource;
 import jenkins.scm.api.*;
 import jenkins.scm.api.metadata.ObjectMetadataAction;
 import jenkins.scm.api.mixin.ChangeRequestCheckoutStrategy;
+import jenkins.scm.api.trait.SCMHeadPrefilter;
+import jenkins.scm.impl.trait.RegexSCMHeadFilterTrait;
 import org.hamcrest.Matchers;
 import org.jenkinsci.plugins.workflow.multibranch.WorkflowMultiBranchProject;
 import org.junit.Before;
@@ -235,6 +241,130 @@ public class GitHubSCMSourceTest extends GitSCMSourceBase {
                 .get(GitHubSCMSourceRepositoryNameContributor.class)
                 .parseAssociatedNames((Item) job, names);
         assertThat(names, Matchers.empty());
+    }
+
+    @Test
+    public void fetchWithEventForNoHeadsDoesNotListPullRequests() throws Exception {
+        SCMHeadEvent<Object> eventWithNoHeads =
+                new SCMHeadEvent<Object>(SCMEvent.Type.CREATED, System.currentTimeMillis(), new Object(), null) {
+                    @Override
+                    public boolean isMatch(@NonNull SCMNavigator scmNavigator) {
+                        return false;
+                    }
+
+                    @NonNull
+                    @Override
+                    public String getSourceName() {
+                        return "yolo";
+                    }
+
+                    @NonNull
+                    @Override
+                    public Map<SCMHead, SCMRevision> heads(@NonNull SCMSource scmSource) {
+                        return Collections.emptyMap();
+                    }
+
+                    @Override
+                    public boolean isMatch(@NonNull SCM scm) {
+                        return false;
+                    }
+                };
+
+        SCMHeadObserver.Collector collector = SCMHeadObserver.collect();
+        source.fetch(null, collector, eventWithNoHeads, null);
+
+        assertThat(collector.result().keySet(), Matchers.empty());
+        githubApi.verify(0, getRequestedFor(urlPathEqualTo("/repos/cloudbeers/yolo/pulls")));
+    }
+
+    /**
+     * A push event for a branch that the head filters exclude: the event carries no heads, exactly as {@code
+     * PushGHEventSubscriber}'s event does when a prefilter excludes the pushed branch.
+     */
+    private SCMHeadEvent<Object> pushEventFor(String branchName, GitHubSCMSource src) {
+        return new SCMHeadEvent<Object>(SCMEvent.Type.UPDATED, System.currentTimeMillis(), new Object(), null) {
+            @Override
+            public boolean isMatch(@NonNull SCMNavigator scmNavigator) {
+                return false;
+            }
+
+            @NonNull
+            @Override
+            public String getSourceName() {
+                return "yolo";
+            }
+
+            @NonNull
+            @Override
+            public Map<SCMHead, SCMRevision> heads(@NonNull SCMSource scmSource) {
+                GitHubSCMSourceContext context =
+                        new GitHubSCMSourceContext(null, SCMHeadObserver.none()).withTraits(src.getTraits());
+                BranchSCMHead head = new BranchSCMHead(branchName);
+                for (SCMHeadPrefilter prefilter : context.prefilters()) {
+                    if (prefilter.isExcluded(scmSource, head)) {
+                        return Collections.emptyMap();
+                    }
+                }
+                return Collections.singletonMap(
+                        head,
+                        new AbstractGitSCMSource.SCMRevisionImpl(head, "8f1314fc3c8284d8c6d5886d473db98f2126071c"));
+            }
+
+            @Override
+            public boolean isMatch(@NonNull SCM scm) {
+                return false;
+            }
+        };
+    }
+
+    @Test
+    @Issue("https://github.com/jenkinsci/github-branch-source-plugin/issues/1565")
+    public void fetchWithPushToBranchExcludedByHeadFilterDoesNotListPullRequests() throws Exception {
+        source.setTraits(Arrays.asList(
+                new BranchDiscoveryTrait(true, true),
+                new OriginPullRequestDiscoveryTrait(EnumSet.of(ChangeRequestCheckoutStrategy.MERGE)),
+                new RegexSCMHeadFilterTrait("^(master|release|PR-\\d*)$")));
+        SCMHeadEvent<Object> event = pushEventFor("not-built", source);
+        assertThat(event.heads(source).keySet(), Matchers.empty());
+
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        SCMHeadObserver.Collector collector = SCMHeadObserver.collect();
+        source.fetch(null, collector, event, new StreamTaskListener(log, StandardCharsets.UTF_8));
+
+        assertThat(collector.result().keySet(), Matchers.empty());
+        assertThat(log.toString(StandardCharsets.UTF_8), not(containsString("Getting remote pull requests")));
+        githubApi.verify(0, getRequestedFor(urlPathEqualTo("/repos/cloudbeers/yolo/pulls")));
+    }
+
+    @Test
+    @Issue("https://github.com/jenkinsci/github-branch-source-plugin/issues/1565")
+    public void fetchWithBranchEventStillValidatesPullRequestsForHeadFilters() throws Exception {
+        // The ExcludeOriginPRBranches head filter iterates the pull requests itself. A pull request whose author
+        // can no longer be found (JENKINS-56996) must not break it, so the pull requests are still validated for a
+        // branch-only event.
+        source.setTraits(Arrays.asList(
+                new BranchDiscoveryTrait(true, false),
+                new OriginPullRequestDiscoveryTrait(EnumSet.of(ChangeRequestCheckoutStrategy.MERGE))));
+        githubApi.stubFor(get(urlPathEqualTo("/repos/cloudbeers/yolo/pulls"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json; charset=utf-8")
+                        .withBodyFile("body-yolo-pulls-origin-and-bad-user.json")));
+        SCMHeadEvent<Object> event = pushEventFor("master", source);
+        assertThat(event.heads(source).keySet(), Matchers.hasSize(1));
+
+        ByteArrayOutputStream log = new ByteArrayOutputStream();
+        SCMHeadObserver.Collector collector = SCMHeadObserver.collect();
+        source.fetch(null, collector, event, new StreamTaskListener(log, StandardCharsets.UTF_8));
+
+        // master is also filed as an origin pull request, so the filter excludes it; the pull request whose
+        // author is missing is skipped rather than failing the scan
+        assertThat(collector.result().keySet(), Matchers.empty());
+        String output = log.toString(StandardCharsets.UTF_8);
+        assertThat(output, containsString("Could not find user notauser for pull request 2"));
+        assertThat(
+                output,
+                containsString("because current strategy excludes branches that ARE also filed as a pull request"));
+        githubApi.verify(1, getRequestedFor(urlPathEqualTo("/repos/cloudbeers/yolo/pulls")));
     }
 
     @Test
