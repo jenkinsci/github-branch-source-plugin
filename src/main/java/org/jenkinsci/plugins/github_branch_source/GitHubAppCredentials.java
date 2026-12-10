@@ -27,6 +27,7 @@ import java.io.Serializable;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -359,6 +360,34 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
         }
     }
 
+    /**
+     * Converts permissions to plain strings so they can be stored in JSON.
+     * JSON does not keep the {@link GHPermissionType} enum type, so the values must be
+     * converted back with {@link #permissionsFromJson(JSONObject)}.
+     */
+    @NonNull
+    static Map<String, String> permissionsToJson(@CheckForNull Map<String, GHPermissionType> permissions) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (permissions != null) {
+            permissions.forEach((name, type) -> result.put(name, type.name()));
+        }
+        return result;
+    }
+
+    /** Reads permissions written by {@link #permissionsToJson(Map)}. */
+    @NonNull
+    static Map<String, GHPermissionType> permissionsFromJson(@CheckForNull JSONObject json) {
+        Map<String, GHPermissionType> result = new LinkedHashMap<>();
+        if (json == null || json.isNullObject()) {
+            return result;
+        }
+        for (Object name : json.keySet()) {
+            String key = (String) name;
+            result.put(key, GHPermissionType.valueOf(json.getString(key).toUpperCase(Locale.ROOT)));
+        }
+        return result;
+    }
+
     private static long getExpirationSeconds(GHAppInstallationToken appInstallationToken) {
         try {
             return appInstallationToken.getExpiresAt().toInstant().getEpochSecond();
@@ -666,7 +695,7 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
             }
             j.put("owner", accessibleRepositories.getOwner());
             j.put("repositories", accessibleRepositories.getRepositories());
-            j.put("permissions", onMaster.getPermissions());
+            j.put("permissions", permissionsToJson(onMaster.getPermissions()));
             j.put("inferredOwner", onMaster.getContext().getInferredOwner());
             tokenRefreshData = Secret.fromString(j.toString()).getEncryptedValue();
 
@@ -778,7 +807,7 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
                         (String) fields.get("apiUri"),
                         (String) fields.get("owner"),
                         (List<String>) fields.get("repositories"),
-                        (Map<String, GHPermissionType>) fields.get("permissions"),
+                        permissionsFromJson(fields.optJSONObject("permissions")),
                         (String) fields.get("inferredOwner"));
                 LOGGER.log(
                         Level.FINER,
