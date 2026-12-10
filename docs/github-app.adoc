@@ -199,5 +199,4 @@ If you are using the credentials in a context where inference is not supported, 
 
 === Help?
 
-Raise an issue on link:https://issues.jenkins-ci.org/[Jenkins jira]
-setting the 'component' to be `github-branch-source-plugin`
+Raise an issue in the link:https://github.com/jenkinsci/github-branch-source-plugin/issues[plugin's GitHub issue tracker].
