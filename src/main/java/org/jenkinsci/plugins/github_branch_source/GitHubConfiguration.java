@@ -62,6 +62,12 @@ public class GitHubConfiguration extends GlobalConfiguration {
     @Override
     public boolean configure(StaplerRequest2 req, JSONObject json) throws FormException {
         req.bindJSON(this, json);
+        if (!json.has("endpoints")) {
+            // When every GitHub Enterprise server is deleted from the form, the submitted JSON has no
+            // "endpoints" entry, so data binding never calls setEndpoints and the old list is kept.
+            // See the f:repeatableProperty documentation for this Stapler data binding limitation.
+            setEndpoints(null);
+        }
         return true;
     }
 
