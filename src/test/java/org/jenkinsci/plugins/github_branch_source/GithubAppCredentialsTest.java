@@ -501,7 +501,7 @@ public class GithubAppCredentialsTest extends AbstractGitHubWireMockTest {
             assertThat(
                     expected.getMessage(),
                     is(
-                            "Found multiple installations for GitHub app ID 54321 but none match credential owner \"\". Configure the repository access strategy for the credential to use one of these owners: cloudbeers, bogus"));
+                            "Found multiple installations for GitHub app ID 54321. Configure an owner in the repository access strategy for the credential."));
         } finally {
             GitHubAppCredentials.AppInstallationToken.NOT_STALE_MINIMUM_SECONDS = notStaleSeconds;
             logRecorder.doClear();

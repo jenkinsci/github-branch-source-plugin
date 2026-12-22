@@ -27,10 +27,8 @@ import java.io.Serializable;
 import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
@@ -75,8 +73,7 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
 
     private static final String ERROR_NOT_INSTALLED = ERROR_AUTHENTICATING_GITHUB_APP + NOT_INSTALLED;
     private static final String ERROR_NO_OWNER_MATCHING =
-            "Found multiple installations for GitHub app ID %s but none match credential owner \"%s\". "
-                    + "Configure the repository access strategy for the credential to use one of these owners: %s";
+            "No installation found for GitHub app ID %s and owner \"%s\". Check the owner name and app installation.";
 
     /**
      * When a new {@link AppInstallationToken} is generated, wait this many seconds before continuing.
@@ -296,20 +293,7 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
                 throw new IllegalArgumentException(String.format(ERROR_AUTHENTICATING_GITHUB_APP, appId), e);
             }
 
-            // Use the explicitly configured owner if there is one, otherwise fall back to the
-            // owner inferred from context (e.g. the repository currently being built). Either
-            // way, resolving it below never needs to page through the app's entire installation
-            // list just to find this one.
-            final String ownerOrNull = Util.fixEmpty(owner);
-            final String ownerOrEmpty =
-                    Util.fixNull(Optional.ofNullable(ownerOrNull).orElse(inferredOwner));
-            // Only when there is no EXPLICIT owner is it correct to fall back to "there's only one
-            // installation, so that must be the one" regardless of whether the inferred owner
-            // actually matches it - an explicitly configured owner that doesn't match must still
-            // surface as a real mismatch, not be silently bypassed.
-            final boolean allowSingleInstallationFallback = ownerOrNull == null;
-            final GHAppInstallation appInstallation =
-                    findAppInstallation(app, ownerOrEmpty, allowSingleInstallationFallback, appId);
+            GHAppInstallation appInstallation = findAppInstallation(app, owner, inferredOwner, appId);
 
             GHAppCreateTokenBuilder builder = appInstallation.createToken();
             if (!repositories.isEmpty()) {
@@ -344,67 +328,43 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
         }
     }
 
-    /**
-     * Finds the installation for {@code ownerOrEmpty}. When an owner is known, this uses GitHub's
-     * single-call, non-paginated per-owner lookup ({@code GET /orgs/{owner}/installation} or
-     * {@code GET /users/{owner}/installation}) so the cost is independent of how many
-     * installations the app has, rather than paging through its entire installation list.
-     * Listing is used only as a last resort: when no owner is known at all, or when
-     * {@code allowSingleInstallationFallback} is set and the app happens to have exactly one
-     * installation (in which case that is the only possible choice regardless of whether
-     * {@code ownerOrEmpty} actually matches it), or to build a diagnostic message when a
-     * configured/inferred owner doesn't actually match an installation.
-     *
-     * @param allowSingleInstallationFallback whether to use the app's sole installation when no
-     *     owner matches - only correct when no owner was EXPLICITLY configured, since an explicit
-     *     mismatch must surface as an error rather than be silently bypassed
-     * @throws IllegalArgumentException if no installations exist at all, or if none of them
-     *     match {@code ownerOrEmpty}
-     */
-    private static GHAppInstallation findAppInstallation(
-            GHApp app, String ownerOrEmpty, boolean allowSingleInstallationFallback, String appId) throws IOException {
-        if (!ownerOrEmpty.isEmpty()) {
-            GHAppInstallation installation = lookupInstallationByOwner(app, ownerOrEmpty);
+    private static GHAppInstallation findAppInstallation(GHApp app, String owner, String inferredOwner, String appId)
+            throws IOException {
+        boolean explicitOwner = StringUtils.isNotEmpty(owner);
+        String login = explicitOwner ? owner : Util.fixNull(inferredOwner);
+        if (!login.isEmpty()) {
+            // Let GitHub resolve the login. Scanning the entire list for a case-insensitive
+            // match or for diagnostic suggestions can exceed the token generation timeout.
+            GHAppInstallation installation = lookupInstallationByOwner(app, login);
             if (installation != null) {
                 return installation;
             }
-        }
-        List<String> logins = new ArrayList<>();
-        GHAppInstallation onlyInstallation = null;
-        GHAppInstallation caseInsensitiveMatch = null;
-        for (GHAppInstallation installation : app.listInstallations()) {
-            String login = installation.getAccount().getLogin();
-            // GitHub account logins are case-insensitive; the single-call lookup above already
-            // relies on GitHub's own case-insensitive matching, but match the same way here too
-            // in case that lookup 404s for a reason unrelated to the owner being wrong (e.g. an
-            // owner value GitHub's org/user endpoints reject but which still matches an
-            // installation's login by case-insensitive comparison).
-            if (caseInsensitiveMatch == null && !ownerOrEmpty.isEmpty() && login.equalsIgnoreCase(ownerOrEmpty)) {
-                caseInsensitiveMatch = installation;
+            if (explicitOwner) {
+                throw new IllegalArgumentException(String.format(ERROR_NO_OWNER_MATCHING, appId, login));
             }
-            logins.add(login);
-            onlyInstallation = logins.size() == 1 ? installation : null;
         }
-        if (caseInsensitiveMatch != null) {
-            return caseInsensitiveMatch;
-        }
-        if (logins.isEmpty()) {
+
+        // Without an explicit owner, preserve the single-installation shortcut even if the
+        // inferred owner did not match. A second installation is enough to rule it out.
+        var installations = app.listInstallations().iterator();
+        if (!installations.hasNext()) {
             throw new IllegalArgumentException(String.format(ERROR_NOT_INSTALLED, appId));
         }
-        if (allowSingleInstallationFallback && logins.size() == 1) {
-            // This case is only used when AccessSpecifiedRepositories.getOwner is empty: a
-            // credential with no explicit owner and only one installation anywhere has no real
-            // choice to make, regardless of whether the inferred owner (if any) actually matches.
-            return onlyInstallation;
+        GHAppInstallation first = installations.next();
+        if (!installations.hasNext()) {
+            return first;
         }
-        throw new IllegalArgumentException(
-                String.format(ERROR_NO_OWNER_MATCHING, appId, ownerOrEmpty, String.join(", ", logins)));
+        if (!login.isEmpty()) {
+            throw new IllegalArgumentException(String.format(ERROR_NO_OWNER_MATCHING, appId, login));
+        }
+        throw new IllegalArgumentException("Found multiple installations for GitHub app ID " + appId
+                + ". Configure an owner in the repository access strategy for the credential.");
     }
 
     /**
      * Looks up the installation for an owner directly, without paging through the app's
      * installation list. An owner can be either an organization or a user account, so this tries
-     * both; {@code null} means neither matched, and the caller should fall back accordingly.
+     * both; {@code null} means neither matched.
      */
     private static GHAppInstallation lookupInstallationByOwner(GHApp app, String owner) throws IOException {
         try {
@@ -921,15 +881,12 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
                 if (owner == null || owner.isEmpty()) {
                     GitHub gitHubApp = TokenProvider.createTokenRefreshGitHub(
                             appID, privateKey, gitHubAppCredential.actualApiUri());
-                    List<GHAppInstallation> appInstallations =
-                            gitHubApp.getApp().listInstallations().toList();
-                    if (appInstallations.size() > 1) {
-                        // Just pick the owner of the first installation, so we have a valid
-                        // owner to create an access token for testing the connection.
-                        inferredOwner = appInstallations.get(0).getAccount().getLogin();
-                    } else {
-                        inferredOwner = StringUtils.EMPTY;
-                    }
+                    var installations = gitHubApp.getApp().listInstallations().iterator();
+                    GHAppInstallation first = installations.hasNext() ? installations.next() : null;
+                    // For multiple installations, test with the first owner. No need to fetch the rest.
+                    inferredOwner = first != null && installations.hasNext()
+                            ? first.getAccount().getLogin()
+                            : StringUtils.EMPTY;
                 } else {
                     inferredOwner = owner;
                 }
