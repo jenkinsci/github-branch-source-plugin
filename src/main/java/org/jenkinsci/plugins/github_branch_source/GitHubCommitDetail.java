@@ -52,7 +52,9 @@ public class GitHubCommitDetail extends Detail {
         if (revision instanceof PullRequestSCMRevision pullRequestSCMRevision) {
             Run<?, ?> run = (Run<?, ?>) getObject();
             GitHubLink repoLink = run.getParent().getAction(GitHubLink.class);
-            return repoLink.getUrl() + "/commits/" + pullRequestSCMRevision.getPullHash();
+            if (repoLink != null) {
+                return repoLink.getUrl() + "/commits/" + pullRequestSCMRevision.getPullHash();
+            }
         }
 
         return null;
