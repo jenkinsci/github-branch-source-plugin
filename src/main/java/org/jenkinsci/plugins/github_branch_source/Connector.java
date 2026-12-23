@@ -53,13 +53,18 @@ import java.io.File;
 import java.io.IOException;
 import java.net.HttpURLConnection;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Random;
+import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
@@ -90,6 +95,14 @@ public class Connector {
 
     private static final Map<ConnectionId, GitHubConnection> connections = new ConcurrentHashMap<>();
     private static final Map<GitHub, ConnectionId> reverseLookup = new ConcurrentHashMap<>();
+    private static final Object CACHE_DIR_LOCK = new Object();
+    private static final Map<Path, AtomicInteger> openingCacheDirs = new ConcurrentHashMap<>();
+
+    static final String CACHE_MAX_AGE_HOURS_PROPERTY = GitHubSCMSource.class.getName() + ".cacheMaxAgeHours";
+    static final String CACHE_MAX_TOTAL_SIZE_PROPERTY = GitHubSCMSource.class.getName() + ".cacheMaxTotalSize";
+    static final String CACHE_MAX_FOLDERS_PROPERTY = GitHubSCMSource.class.getName() + ".maxCacheFolders";
+    private static final int DEFAULT_CACHE_MAX_AGE_HOURS = 72;
+    private static final int DEFAULT_CACHE_MAX_FOLDERS = 100;
 
     private static final Map<TaskListener, Map<GitHub, Void>> checked = new WeakHashMap<>();
     private static final long API_URL_REVALIDATE_MILLIS = TimeUnit.MINUTES.toMillis(5);
@@ -403,28 +416,45 @@ public class Connector {
         }
 
         final ConnectionId connectionId = new ConnectionId(apiUrl, hash);
+        final File cacheDir =
+                GitHubSCMSource.getCacheSize() > 0 ? getCacheDir(jenkins, apiUrl, authHash, username) : null;
+        final Path cacheDirPath =
+                cacheDir != null ? cacheDir.toPath().toAbsolutePath().normalize() : null;
+        if (cacheDirPath != null) {
+            openingCacheDirs
+                    .computeIfAbsent(cacheDirPath, k -> new AtomicInteger())
+                    .incrementAndGet();
+        }
 
-        GitHubConnection record = GitHubConnection.lookup(connectionId, () -> {
-            try {
-                Cache cache = getCache(jenkins, apiUrl, authHash, username);
+        final GitHubConnection record;
+        try {
+            record = GitHubConnection.lookup(connectionId, () -> {
+                try {
+                    Cache cache = createCache(cacheDir);
 
-                GitHubBuilder gb = createGitHubBuilder(apiUrl, cache);
+                    GitHubBuilder gb = createGitHubBuilder(apiUrl, cache);
 
-                if (gitHubAppCredentials != null) {
-                    gb.withAuthorizationProvider(gitHubAppCredentials.getAuthorizationProvider());
-                } else if (username != null && password != null) {
-                    // At the time of this change this works for OAuth tokens as well.
-                    // This may not continue to work in the future, as GitHub has deprecated
-                    // Login/Password
-                    // credentials.
-                    gb.withAuthorizationProvider(
-                            ImmutableAuthorizationProvider.fromLoginAndPassword(username, password));
+                    if (gitHubAppCredentials != null) {
+                        gb.withAuthorizationProvider(gitHubAppCredentials.getAuthorizationProvider());
+                    } else if (username != null && password != null) {
+                        // At the time of this change this works for OAuth tokens as well.
+                        // This may not continue to work in the future, as GitHub has deprecated
+                        // Login/Password
+                        // credentials.
+                        gb.withAuthorizationProvider(
+                                ImmutableAuthorizationProvider.fromLoginAndPassword(username, password));
+                    }
+                    return new GitHubConnection(gb.build(), cache, credentials instanceof GitHubAppCredentials);
+                } catch (IOException e) {
+                    throw new RuntimeException(e.getMessage(), e);
                 }
-                return new GitHubConnection(gb.build(), cache, credentials instanceof GitHubAppCredentials);
-            } catch (IOException e) {
-                throw new RuntimeException(e.getMessage(), e);
+            });
+        } finally {
+            if (cacheDirPath != null) {
+                openingCacheDirs.computeIfPresent(
+                        cacheDirPath, (k, count) -> count.decrementAndGet() <= 0 ? null : count);
             }
-        });
+        }
 
         record.verifyConnection();
         return record.getGitHub();
@@ -478,36 +508,57 @@ public class Connector {
         return gb;
     }
 
+    @NonNull
+    static File getCacheBase(@NonNull Jenkins jenkins) {
+        String cacheRootDir = SystemProperties.getString(GitHubSCMSource.class.getName() + ".cacheRootDir");
+        return cacheRootDir != null
+                ? new File(cacheRootDir)
+                : new File(jenkins.getRootDir(), GitHubSCMProbe.class.getName() + ".cache");
+    }
+
     @CheckForNull
-    private static Cache getCache(
+    static File getCacheDir(
             @NonNull Jenkins jenkins, @NonNull String apiUrl, @NonNull String authHash, @CheckForNull String username) {
-        Cache cache = null;
-        int cacheSize = GitHubSCMSource.getCacheSize();
-        if (cacheSize > 0) {
-            String cacheRootDir = SystemProperties.getString(GitHubSCMSource.class.getName() + ".cacheRootDir");
-            File cacheBase = cacheRootDir != null
-                    ? new File(cacheRootDir)
-                    : new File(jenkins.getRootDir(), GitHubSCMProbe.class.getName() + ".cache");
-            File cacheDir = null;
-            try {
-                MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
-                sha256.update(apiUrl.getBytes(StandardCharsets.UTF_8));
-                sha256.update("::".getBytes(StandardCharsets.UTF_8));
-                if (username != null) {
-                    sha256.update(username.getBytes(StandardCharsets.UTF_8));
-                }
-                sha256.update("::".getBytes(StandardCharsets.UTF_8));
-                sha256.update(authHash.getBytes(StandardCharsets.UTF_8));
-                cacheDir = new File(
-                        cacheBase, Base64.getUrlEncoder().withoutPadding().encodeToString(sha256.digest()));
-            } catch (NoSuchAlgorithmException e) {
-                // no cache for you mr non-spec compliant JVM
+        File cacheBase = getCacheBase(jenkins);
+        try {
+            MessageDigest sha256 = MessageDigest.getInstance("SHA-256");
+            sha256.update(apiUrl.getBytes(StandardCharsets.UTF_8));
+            sha256.update("::".getBytes(StandardCharsets.UTF_8));
+            if (username != null) {
+                sha256.update(username.getBytes(StandardCharsets.UTF_8));
             }
-            if (cacheDir != null) {
-                cache = new Cache(cacheDir, cacheSize * 1024L * 1024L);
-            }
+            sha256.update("::".getBytes(StandardCharsets.UTF_8));
+            sha256.update(authHash.getBytes(StandardCharsets.UTF_8));
+            return new File(cacheBase, Base64.getUrlEncoder().withoutPadding().encodeToString(sha256.digest()));
+        } catch (NoSuchAlgorithmException e) {
+            // no cache for you mr non-spec compliant JVM
+            return null;
         }
-        return cache;
+    }
+
+    @CheckForNull
+    private static Cache createCache(@CheckForNull File cacheDir) {
+        int cacheSize = GitHubSCMSource.getCacheSize();
+        if (cacheSize <= 0 || cacheDir == null) {
+            return null;
+        }
+        synchronized (CACHE_DIR_LOCK) {
+            if (!cacheDir.exists() && !cacheDir.mkdirs() && !cacheDir.isDirectory()) {
+                LOGGER.log(WARNING, "Failed to create cache directory: {0}", cacheDir);
+            }
+            touchCacheDirectory(cacheDir, System.currentTimeMillis());
+            return new Cache(cacheDir, cacheSize * 1024L * 1024L);
+        }
+    }
+
+    static void touchCacheDirectory(@NonNull File cacheDir, long timestamp) {
+        if (cacheDir.isDirectory() && !cacheDir.setLastModified(timestamp)) {
+            LOGGER.log(FINE, "Unable to update lastModified on cache directory: {0}", cacheDir);
+        }
+        File journal = new File(cacheDir, "journal");
+        if (journal.isFile() && !journal.setLastModified(timestamp)) {
+            LOGGER.log(FINE, "Unable to update lastModified on cache journal: {0}", journal);
+        }
     }
 
     public static void release(@CheckForNull GitHub hub) {
@@ -641,11 +692,128 @@ public class Connector {
 
         @Override
         protected void doRun() throws Exception {
+            long now = System.currentTimeMillis();
             // Free any connection that is unused (zero refs)
             // and has not been looked up or released for the last 30 minutes
-            long unusedThreshold = System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(30);
+            long unusedThreshold = now - TimeUnit.MINUTES.toMillis(30);
 
             GitHubConnection.removeAllUnused(unusedThreshold);
+
+            Jenkins jenkins = Jenkins.getInstanceOrNull();
+            int cacheSize = GitHubSCMSource.getCacheSize();
+            if (jenkins != null && cacheSize > 0) {
+                int maxAgeHours = Integer.getInteger(CACHE_MAX_AGE_HOURS_PROPERTY, DEFAULT_CACHE_MAX_AGE_HOURS);
+                long maxTotalMb = Long.getLong(CACHE_MAX_TOTAL_SIZE_PROPERTY, Math.max(cacheSize * 10L, 200L));
+                int maxFolders = Integer.getInteger(CACHE_MAX_FOLDERS_PROPERTY, DEFAULT_CACHE_MAX_FOLDERS);
+                long maxAgeMillis = maxAgeHours > 0 ? TimeUnit.HOURS.toMillis(maxAgeHours) : 0L;
+                long maxTotalBytes = maxTotalMb > 0 ? maxTotalMb * 1024L * 1024L : 0L;
+                cleanupCacheDirectories(getCacheBase(jenkins), now, maxAgeMillis, maxTotalBytes, maxFolders);
+            }
+        }
+    }
+
+    static void cleanupCacheDirectories(
+            @NonNull File cacheBase, long now, long maxAgeMillis, long maxTotalBytes, int maxFolders) {
+        if (!cacheBase.isDirectory()) {
+            return;
+        }
+        synchronized (CACHE_DIR_LOCK) {
+            File[] children = cacheBase.listFiles();
+            if (children == null || children.length == 0) {
+                return;
+            }
+            Set<Path> activeDirs = new HashSet<>(openingCacheDirs.keySet());
+            for (GitHubConnection conn : connections.values()) {
+                if (conn.cache != null) {
+                    activeDirs.add(
+                            conn.cache.directory().toPath().toAbsolutePath().normalize());
+                }
+            }
+
+            List<CacheDirEntry> entries = new ArrayList<>();
+            long totalBytes = 0L;
+            int folderCount = 0;
+
+            for (File dir : children) {
+                if (!dir.isDirectory()) {
+                    continue;
+                }
+                Path normalized = dir.toPath().toAbsolutePath().normalize();
+                boolean active = activeDirs.contains(normalized);
+                long lastModified = getCacheLastModified(dir);
+                if (!active && maxAgeMillis > 0 && now - lastModified > maxAgeMillis) {
+                    deleteCacheDirectory(dir);
+                    continue;
+                }
+                long bytes = directorySize(dir);
+                totalBytes += bytes;
+                folderCount++;
+                if (!active) {
+                    entries.add(new CacheDirEntry(dir, lastModified, bytes));
+                }
+            }
+
+            boolean overSize = maxTotalBytes > 0 && totalBytes > maxTotalBytes;
+            boolean overCount = maxFolders > 0 && folderCount > maxFolders;
+            if (!overSize && !overCount) {
+                return;
+            }
+
+            entries.sort(Comparator.comparingLong(e -> e.lastModified));
+            for (CacheDirEntry entry : entries) {
+                overSize = maxTotalBytes > 0 && totalBytes > maxTotalBytes;
+                overCount = maxFolders > 0 && folderCount > maxFolders;
+                if (!overSize && !overCount) {
+                    break;
+                }
+                if (deleteCacheDirectory(entry.dir)) {
+                    totalBytes -= entry.bytes;
+                    folderCount--;
+                }
+            }
+        }
+    }
+
+    private static long getCacheLastModified(@NonNull File dir) {
+        File journal = new File(dir, "journal");
+        return Math.max(dir.lastModified(), journal.lastModified());
+    }
+
+    static long directorySize(@NonNull File dir) {
+        File[] files = dir.listFiles();
+        if (files == null) {
+            return 0L;
+        }
+        long size = 0L;
+        for (File file : files) {
+            if (file.isDirectory()) {
+                size += directorySize(file);
+            } else {
+                size += file.length();
+            }
+        }
+        return size;
+    }
+
+    private static boolean deleteCacheDirectory(@NonNull File dir) {
+        try {
+            Util.deleteRecursive(dir);
+            return true;
+        } catch (IOException e) {
+            LOGGER.log(WARNING, "Exception removing orphaned cache directory: " + dir, e);
+            return false;
+        }
+    }
+
+    private static final class CacheDirEntry {
+        private final File dir;
+        private final long lastModified;
+        private final long bytes;
+
+        private CacheDirEntry(File dir, long lastModified, long bytes) {
+            this.dir = dir;
+            this.lastModified = lastModified;
+            this.bytes = bytes;
         }
     }
 
@@ -706,15 +874,19 @@ public class Connector {
             this.lastUsed.compareAndSet(this.lastUsed.get(), System.currentTimeMillis());
         }
 
-        private static void removeAllUnused(long threshold) throws IOException {
+        static void removeAllUnused(long threshold) throws IOException {
             for (ConnectionId connectionId : connections.keySet()) {
                 connections.computeIfPresent(connectionId, (id, record) -> {
                     long lastUse = record.lastUsed.get();
                     if (record.usageCount.get() == 0 && lastUse < threshold) {
                         try {
-                            if (record.cache != null && record.cleanupCacheFolder) {
-                                record.cache.delete();
-                                record.cache.close();
+                            if (record.cache != null) {
+                                if (record.cleanupCacheFolder) {
+                                    record.cache.delete();
+                                } else {
+                                    record.cache.close();
+                                    touchCacheDirectory(record.cache.directory(), lastUse);
+                                }
                             }
                         } catch (IOException e) {
                             LOGGER.log(WARNING, "Exception removing cache directory for unused connection: " + id, e);
