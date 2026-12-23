@@ -26,8 +26,10 @@
 package org.jenkinsci.plugins.github_branch_source;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.hasItem;
@@ -39,6 +41,13 @@ import static org.junit.Assert.fail;
 import static org.junit.Assume.assumeThat;
 
 import hudson.AbortException;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeFormatterBuilder;
+import java.util.Locale;
 import jenkins.plugins.git.AbstractGitSCMSource;
 import jenkins.scm.api.SCMFile;
 import jenkins.scm.api.SCMFileSystem;
@@ -261,5 +270,55 @@ public class GitHubSCMFileSystemTest extends AbstractGitHubWireMockTest {
 
         SCMFileSystem fs = SCMFileSystem.of(source, prMerge, prMergeNotMergeableRevision);
         fail();
+    }
+
+    @Test
+    public void changesSinceWritesGregorianDates() throws Exception {
+        assumeThat(revision, instanceOf(AbstractGitSCMSource.SCMRevisionImpl.class));
+        assumeThat(
+                ((AbstractGitSCMSource.SCMRevisionImpl) revision).getHash(),
+                is("c0e024f89969b976da165eecaa71e09dc60c3da1"));
+        githubApi.stubFor(get(urlPathEqualTo("/repos/cloudbeers/yolo/commits"))
+                .withQueryParam("sha", equalTo("c0e024f89969b976da165eecaa71e09dc60c3da1"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json; charset=utf-8")
+                        .withBodyFile("body-yolo-commits-sha-c0e024f8-list.json")));
+        githubApi.stubFor(
+                get(urlEqualTo("/repos/cloudbeers/yolo/git/trees/af35eba21463ee720a3d0727750abf9ea093edae"))
+                        .willReturn(
+                                aResponse()
+                                        .withHeader("Content-Type", "application/json; charset=utf-8")
+                                        .withBody(
+                                                "{\"sha\":\"af35eba21463ee720a3d0727750abf9ea093edae\",\"tree\":[],\"truncated\":false}")));
+        SCMFileSystem fs = SCMFileSystem.of(source, master, revision);
+        SCMRevision parent =
+                new AbstractGitSCMSource.SCMRevisionImpl(master, "8f1314fc3c8284d8c6d5886d473db98f2126071c");
+        DateTimeFormatter changelogDate = new DateTimeFormatterBuilder()
+                .append(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+                .appendOffset("+HHMM", "+0000")
+                .toFormatter(Locale.ROOT);
+        long authored = Instant.parse("2016-12-02T15:04:07Z").getEpochSecond();
+
+        for (String languageTag : new String[] {"en-US", "th-TH", "ja-JP-u-ca-japanese"}) {
+            ByteArrayOutputStream changelog = new ByteArrayOutputStream();
+            Locale defaultLocale = Locale.getDefault();
+            try {
+                Locale.setDefault(Locale.forLanguageTag(languageTag));
+                assertThat(fs.changesSince(parent, changelog), is(true));
+            } finally {
+                Locale.setDefault(defaultLocale);
+            }
+            String authorLine = changelog
+                    .toString(StandardCharsets.UTF_8)
+                    .lines()
+                    .filter(line -> line.startsWith("author "))
+                    .findFirst()
+                    .orElseThrow();
+            String date = authorLine.substring(authorLine.lastIndexOf("> ") + 2);
+            assertThat(
+                    "author date " + date + " with default locale " + languageTag,
+                    OffsetDateTime.parse(date, changelogDate).toEpochSecond(),
+                    is(authored));
+        }
     }
 }

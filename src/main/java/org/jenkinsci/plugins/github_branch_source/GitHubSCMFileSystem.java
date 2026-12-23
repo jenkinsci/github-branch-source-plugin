@@ -131,7 +131,8 @@ public class GitHubSCMFileSystem extends SCMFileSystem implements GitHubClosable
             return false;
         }
         int count = 0;
-        FastDateFormat iso = FastDateFormat.getInstance("yyyy-MM-dd'T'HH:mm:ssZ");
+        // Locale.ROOT keeps the Gregorian calendar; th-TH would write Buddhist years
+        FastDateFormat iso = FastDateFormat.getInstance("yyyy-MM-dd'T'HH:mm:ssZ", Locale.ROOT);
         StringBuilder log = new StringBuilder(1024);
         String endHash;
         if (revision instanceof AbstractGitSCMSource.SCMRevisionImpl) {
