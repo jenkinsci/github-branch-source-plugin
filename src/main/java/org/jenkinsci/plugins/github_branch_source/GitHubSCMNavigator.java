@@ -1039,71 +1039,29 @@ public class GitHubSCMNavigator extends SCMNavigator {
                             repositories = myself.listRepositories(100);
                         }
 
+                        IOException firstError = null;
                         for (GHRepository repo : repositories) {
                             if (!repoOwner.equals(repo.getOwnerName())) {
                                 continue; // ignore repos in other orgs when using GHMyself
                             }
 
-                            try {
-                                if (repo.isArchived() && gitHubSCMNavigatorContext.isExcludeArchivedRepositories()) {
-                                    witness.record(repo.getName(), false);
-                                    listener.getLogger()
-                                            .println(GitHubConsoleNote.create(
-                                                    System.currentTimeMillis(),
-                                                    String.format(
-                                                            "Skipping repository %s because it is archived",
-                                                            repo.getName())));
-
-                                } else if (!topicMatches(gitHubSCMNavigatorContext, repo, listener.getLogger())) {
-                                    // exclude repositories which are missing one or more of the specified topics
-                                    witness.record(repo.getName(), false);
-                                } else if (!repo.isPrivate()
-                                        && gitHubSCMNavigatorContext.isExcludePublicRepositories()) {
-                                    witness.record(repo.getName(), false);
-                                    listener.getLogger()
-                                            .println(GitHubConsoleNote.create(
-                                                    System.currentTimeMillis(),
-                                                    String.format(
-                                                            "Skipping repository %s because it is public",
-                                                            repo.getName())));
-                                } else if (repo.isPrivate()
-                                        && gitHubSCMNavigatorContext.isExcludePrivateRepositories()) {
-                                    witness.record(repo.getName(), false);
-                                    listener.getLogger()
-                                            .println(GitHubConsoleNote.create(
-                                                    System.currentTimeMillis(),
-                                                    String.format(
-                                                            "Skipping repository %s because it is private",
-                                                            repo.getName())));
-                                } else if (gitHubSCMNavigatorContext.isExcludeForkedRepositories()
-                                        && repo.getSource() != null) {
-                                    witness.record(repo.getName(), false);
-                                    listener.getLogger()
-                                            .println(GitHubConsoleNote.create(
-                                                    System.currentTimeMillis(),
-                                                    String.format(
-                                                            "Skipping repository %s because it is a fork",
-                                                            repo.getName())));
-                                } else if (request.process(repo.getName(), sourceFactory, null, witness)) {
-                                    listener.getLogger()
-                                            .println(GitHubConsoleNote.create(
-                                                    System.currentTimeMillis(),
-                                                    String.format(
-                                                            "%d repositories were processed (query completed)",
-                                                            witness.getCount())));
-                                }
-                            } catch (IOException e) {
-                                listener.getLogger()
-                                        .println(GitHubConsoleNote.create(
-                                                System.currentTimeMillis(),
-                                                String.format("Error while processing repository %s", repo.getName())));
-                                Functions.printStackTrace(e, listener.getLogger());
-                            }
+                            firstError = processRepository(
+                                    repo,
+                                    gitHubSCMNavigatorContext,
+                                    request,
+                                    sourceFactory,
+                                    witness,
+                                    listener,
+                                    true,
+                                    firstError);
                         }
                         listener.getLogger()
                                 .println(GitHubConsoleNote.create(
                                         System.currentTimeMillis(),
                                         String.format("%d repositories were processed", witness.getCount())));
+                        if (firstError != null) {
+                            throw firstError;
+                        }
                         return;
                     }
                 }
@@ -1148,72 +1106,29 @@ public class GitHubSCMNavigator extends SCMNavigator {
                                     System.currentTimeMillis(),
                                     String.format("Found %d repositories: %s", repoList.size(), repoString)));
 
+                    IOException firstError = null;
                     for (GHRepository repo : repositories) {
-                        try {
-                            listener.getLogger()
-                                    .println(GitHubConsoleNote.create(
-                                            System.currentTimeMillis(),
-                                            String.format("Processing repository: %s", repo.getName())));
-
-                            if (repo.isArchived() && gitHubSCMNavigatorContext.isExcludeArchivedRepositories()) {
-                                // exclude archived repositories
-                                witness.record(repo.getName(), false);
-                                listener.getLogger()
-                                        .println(GitHubConsoleNote.create(
-                                                System.currentTimeMillis(),
-                                                String.format(
-                                                        "Skipping repository %s because it is archived",
-                                                        repo.getName())));
-                            } else if (!topicMatches(gitHubSCMNavigatorContext, repo, listener.getLogger())) {
-                                // exclude repositories which are missing one or more of the specified topics
-                                witness.record(repo.getName(), false);
-                            } else if (!repo.isPrivate() && gitHubSCMNavigatorContext.isExcludePublicRepositories()) {
-                                witness.record(repo.getName(), false);
-                                listener.getLogger()
-                                        .println(GitHubConsoleNote.create(
-                                                System.currentTimeMillis(),
-                                                String.format(
-                                                        "Skipping repository %s because it is public",
-                                                        repo.getName())));
-
-                            } else if (repo.isPrivate() && gitHubSCMNavigatorContext.isExcludePrivateRepositories()) {
-                                witness.record(repo.getName(), false);
-                                listener.getLogger()
-                                        .println(GitHubConsoleNote.create(
-                                                System.currentTimeMillis(),
-                                                String.format(
-                                                        "Skipping repository %s because it is private",
-                                                        repo.getName())));
-
-                            } else if (gitHubSCMNavigatorContext.isExcludeForkedRepositories()
-                                    && repo.getSource() != null) {
-                                witness.record(repo.getName(), false);
-                                listener.getLogger()
-                                        .println(GitHubConsoleNote.create(
-                                                System.currentTimeMillis(),
-                                                String.format(
-                                                        "Skipping repository %s because it is a fork",
-                                                        repo.getName())));
-                            } else if (request.process(repo.getName(), sourceFactory, null, witness)) {
-                                listener.getLogger()
-                                        .println(GitHubConsoleNote.create(
-                                                System.currentTimeMillis(),
-                                                String.format(
-                                                        "%d repositories were processed (query completed)",
-                                                        witness.getCount())));
-                            }
-                        } catch (IOException e) {
-                            listener.getLogger()
-                                    .println(GitHubConsoleNote.create(
-                                            System.currentTimeMillis(),
-                                            String.format("Error while processing repository %s", repo.getName())));
-                            Functions.printStackTrace(e, listener.getLogger());
-                        }
+                        listener.getLogger()
+                                .println(GitHubConsoleNote.create(
+                                        System.currentTimeMillis(),
+                                        String.format("Processing repository: %s", repo.getName())));
+                        firstError = processRepository(
+                                repo,
+                                gitHubSCMNavigatorContext,
+                                request,
+                                sourceFactory,
+                                witness,
+                                listener,
+                                true,
+                                firstError);
                     }
                     listener.getLogger()
                             .println(GitHubConsoleNote.create(
                                     System.currentTimeMillis(),
                                     String.format("%d repositories were processed", witness.getCount())));
+                    if (firstError != null) {
+                        throw firstError;
+                    }
                     return;
                 }
 
@@ -1239,39 +1154,25 @@ public class GitHubSCMNavigator extends SCMNavigator {
                     } else {
                         repositories = user.listRepositories(100);
                     }
+                    IOException firstError = null;
                     for (GHRepository repo : repositories) {
-                        if (repo.isArchived() && gitHubSCMNavigatorContext.isExcludeArchivedRepositories()) {
-                            witness.record(repo.getName(), false);
-                            listener.getLogger()
-                                    .println(GitHubConsoleNote.create(
-                                            System.currentTimeMillis(),
-                                            String.format(
-                                                    "Skipping repository %s because it is archived", repo.getName())));
-
-                        } else if (!topicMatches(gitHubSCMNavigatorContext, repo, listener.getLogger())) {
-                            // exclude repositories which are missing one or more of the specified topics
-                            witness.record(repo.getName(), false);
-                        } else if (gitHubSCMNavigatorContext.isExcludeForkedRepositories()
-                                && repo.getSource() != null) {
-                            witness.record(repo.getName(), false);
-                            listener.getLogger()
-                                    .println(GitHubConsoleNote.create(
-                                            System.currentTimeMillis(),
-                                            String.format(
-                                                    "Skipping repository %s because it is a fork", repo.getName())));
-                        } else if (request.process(repo.getName(), sourceFactory, null, witness)) {
-                            listener.getLogger()
-                                    .println(GitHubConsoleNote.create(
-                                            System.currentTimeMillis(),
-                                            String.format(
-                                                    "%d repositories were processed (query completed)",
-                                                    witness.getCount())));
-                        }
+                        firstError = processRepository(
+                                repo,
+                                gitHubSCMNavigatorContext,
+                                request,
+                                sourceFactory,
+                                witness,
+                                listener,
+                                false,
+                                firstError);
                     }
                     listener.getLogger()
                             .println(GitHubConsoleNote.create(
                                     System.currentTimeMillis(),
                                     String.format("%d repositories were processed", witness.getCount())));
+                    if (firstError != null) {
+                        throw firstError;
+                    }
                     return;
                 }
 
@@ -1338,6 +1239,71 @@ public class GitHubSCMNavigator extends SCMNavigator {
             // may be an user... ok to ignore
         }
         return null;
+    }
+
+    private IOException processRepository(
+            GHRepository repo,
+            GitHubSCMNavigatorContext context,
+            GitHubSCMNavigatorRequest request,
+            SourceFactory sourceFactory,
+            WitnessImpl witness,
+            TaskListener listener,
+            boolean checkVisibility,
+            IOException firstError)
+            throws InterruptedException {
+        try {
+            if (repo.isArchived() && context.isExcludeArchivedRepositories()) {
+                witness.record(repo.getName(), false);
+                listener.getLogger()
+                        .println(GitHubConsoleNote.create(
+                                System.currentTimeMillis(),
+                                String.format("Skipping repository %s because it is archived", repo.getName())));
+            } else if (!topicMatches(context, repo, listener.getLogger())) {
+                // exclude repositories which are missing one or more of the specified topics
+                witness.record(repo.getName(), false);
+            } else if (checkVisibility && !repo.isPrivate() && context.isExcludePublicRepositories()) {
+                witness.record(repo.getName(), false);
+                listener.getLogger()
+                        .println(GitHubConsoleNote.create(
+                                System.currentTimeMillis(),
+                                String.format("Skipping repository %s because it is public", repo.getName())));
+            } else if (checkVisibility && repo.isPrivate() && context.isExcludePrivateRepositories()) {
+                witness.record(repo.getName(), false);
+                listener.getLogger()
+                        .println(GitHubConsoleNote.create(
+                                System.currentTimeMillis(),
+                                String.format("Skipping repository %s because it is private", repo.getName())));
+            } else if (context.isExcludeForkedRepositories() && repo.getSource() != null) {
+                witness.record(repo.getName(), false);
+                listener.getLogger()
+                        .println(GitHubConsoleNote.create(
+                                System.currentTimeMillis(),
+                                String.format("Skipping repository %s because it is a fork", repo.getName())));
+            } else if (request.process(repo.getName(), sourceFactory, null, witness)) {
+                listener.getLogger()
+                        .println(GitHubConsoleNote.create(
+                                System.currentTimeMillis(),
+                                String.format("%d repositories were processed (query completed)", witness.getCount())));
+            }
+        } catch (FileNotFoundException e) {
+            listener.getLogger()
+                    .println(GitHubConsoleNote.create(
+                            System.currentTimeMillis(),
+                            String.format("Error while processing repository %s", repo.getName())));
+            Functions.printStackTrace(e, listener.getLogger());
+        } catch (IOException e) {
+            listener.getLogger()
+                    .println(GitHubConsoleNote.create(
+                            System.currentTimeMillis(),
+                            String.format("Error while processing repository %s", repo.getName())));
+            Functions.printStackTrace(e, listener.getLogger());
+            if (firstError == null) {
+                firstError = e;
+            } else if (firstError != e) {
+                firstError.addSuppressed(e);
+            }
+        }
+        return firstError;
     }
 
     /** {@inheritDoc} */

@@ -28,9 +28,13 @@ package org.jenkinsci.plugins.github_branch_source;
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 
 import com.cloudbees.plugins.credentials.Credentials;
@@ -43,6 +47,7 @@ import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.Nullable;
 import hudson.model.Descriptor;
 import hudson.model.Item;
+import hudson.model.Result;
 import hudson.model.TaskListener;
 import hudson.model.User;
 import hudson.security.ACL;
@@ -51,7 +56,9 @@ import hudson.security.AuthorizationStrategy;
 import hudson.security.SecurityRealm;
 import hudson.util.ListBoxModel;
 import hudson.util.LogTaskListener;
+import java.io.FileNotFoundException;
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -62,6 +69,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.logging.Level;
 import java.util.logging.Logger;
+import jenkins.branch.OrganizationFolder;
 import jenkins.model.Jenkins;
 import jenkins.scm.api.SCMNavigatorOwner;
 import jenkins.scm.api.SCMSourceObserver;
@@ -69,7 +77,9 @@ import jenkins.scm.api.SCMSourceOwner;
 import jenkins.scm.api.metadata.ObjectMetadataAction;
 import jenkins.scm.api.trait.SCMTrait;
 import jenkins.scm.impl.NoOpProjectObserver;
+import jenkins.scm.impl.trait.RegexSCMSourceFilterTrait;
 import org.hamcrest.Matchers;
+import org.jenkinsci.plugins.workflow.multibranch.WorkflowMultiBranchProjectFactory;
 import org.junit.Before;
 import org.junit.Test;
 import org.jvnet.hudson.test.Issue;
@@ -487,7 +497,7 @@ public class GitHubSCMNavigatorTest extends AbstractGitHubWireMockTest {
             @Override
             public ProjectObserver observe(@NonNull String projectName) throws IllegalArgumentException, IOException {
                 if ("basic".equalsIgnoreCase(projectName)) {
-                    throw new IOException("Failed to get repo basic");
+                    throw new FileNotFoundException("Failed to get repo basic");
                 }
                 projectNames.add(projectName);
                 return new NoOpProjectObserver();
@@ -501,6 +511,73 @@ public class GitHubSCMNavigatorTest extends AbstractGitHubWireMockTest {
         navigator.visitSources(SCMSourceObserver.filter(observer, "basic", "yolo"));
 
         assertThat(projectNames, containsInAnyOrder("yolo"));
+    }
+
+    @Test
+    public void fetchRepoIOExceptionStillVisitsOthersAndFailsScan() throws Exception {
+        final Set<String> projectNames = new HashSet<>();
+        final SCMSourceObserver observer = new SCMSourceObserver() {
+            @NonNull
+            @Override
+            public SCMSourceOwner getContext() {
+                return scmSourceOwner;
+            }
+
+            @NonNull
+            @Override
+            public TaskListener getListener() {
+                return new LogTaskListener(Logger.getAnonymousLogger(), Level.INFO);
+            }
+
+            @NonNull
+            @Override
+            public ProjectObserver observe(@NonNull String projectName) throws IllegalArgumentException, IOException {
+                if ("basic".equalsIgnoreCase(projectName)) {
+                    throw new SocketTimeoutException("Read timed out");
+                }
+                projectNames.add(projectName);
+                return new NoOpProjectObserver();
+            }
+
+            @Override
+            public void addAttribute(@NonNull String key, @Nullable Object value)
+                    throws IllegalArgumentException, ClassCastException {}
+        };
+
+        assertThrows(
+                SocketTimeoutException.class,
+                () -> navigator.visitSources(SCMSourceObserver.filter(observer, "basic", "yolo")));
+
+        assertThat(projectNames, containsInAnyOrder("yolo"));
+    }
+
+    @Test
+    public void orgScanPreservesProjectsOnTransientFailure() throws Exception {
+        githubApi.stubFor(get(urlPathEqualTo("/repos/cloudbeers/yolo/git/refs/heads/stephenc-patch-1"))
+                .willReturn(aResponse().withStatus(404).withBody("{\"message\":\"Not Found\"}")));
+        OrganizationFolder folder = r.jenkins.createProject(OrganizationFolder.class, "org-" + UUID.randomUUID());
+        WorkflowMultiBranchProjectFactory factory = new WorkflowMultiBranchProjectFactory();
+        factory.setScriptPath("README.md");
+        folder.getProjectFactories().replaceBy(Collections.singletonList(factory));
+        navigator.setTraits(Arrays.asList(new BranchDiscoveryTrait(1), new RegexSCMSourceFilterTrait("yolo")));
+        folder.getNavigators().replaceBy(Collections.singletonList(navigator));
+
+        folder.scheduleBuild2(0).getFuture().get();
+        r.waitUntilNoActivity();
+        assertEquals(Result.SUCCESS, folder.getComputation().getResult());
+        assertNotNull("Initial scan should create yolo project", folder.getItem("yolo"));
+
+        githubApi.stubFor(get(urlPathEqualTo("/repos/cloudbeers/yolo/contents/"))
+                .atPriority(1)
+                .willReturn(aResponse().withStatus(500).withBody("{\"message\":\"Internal Server Error\"}")));
+
+        folder.scheduleBuild2(0).getFuture().get();
+        r.waitUntilNoActivity();
+        assertNotEquals(
+                "Organization scan must not succeed when repository probe fails transiently",
+                Result.SUCCESS,
+                folder.getComputation().getResult());
+        assertNotNull("Existing yolo project must not be deleted on transient failure", folder.getItem("yolo"));
     }
 
     @Test
