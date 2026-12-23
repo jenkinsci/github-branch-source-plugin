@@ -1053,7 +1053,7 @@ public class GitHubSCMSource extends AbstractGitSCMSource {
                         }
                     });
 
-                    if (request.isFetchPRs()) {
+                    if (request.isFetchPRs() && !request.isComplete()) {
                         // JENKINS-56996 / JENKINS-73791
                         // PRs are one the most error prone areas for scans
                         // Branches and tags are contained only the current repo, PRs go across forks
