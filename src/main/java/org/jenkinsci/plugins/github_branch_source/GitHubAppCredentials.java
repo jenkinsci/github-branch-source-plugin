@@ -28,14 +28,11 @@ import java.security.GeneralSecurityException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.stream.Collectors;
 import jenkins.model.Jenkins;
 import jenkins.scm.api.SCMSource;
 import jenkins.security.SlaveToMasterCallable;
@@ -55,6 +52,7 @@ import org.kohsuke.github.GHApp;
 import org.kohsuke.github.GHAppCreateTokenBuilder;
 import org.kohsuke.github.GHAppInstallation;
 import org.kohsuke.github.GHAppInstallationToken;
+import org.kohsuke.github.GHFileNotFoundException;
 import org.kohsuke.github.GHPermissionType;
 import org.kohsuke.github.GitHub;
 import org.kohsuke.github.authorization.AuthorizationProvider;
@@ -75,8 +73,7 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
 
     private static final String ERROR_NOT_INSTALLED = ERROR_AUTHENTICATING_GITHUB_APP + NOT_INSTALLED;
     private static final String ERROR_NO_OWNER_MATCHING =
-            "Found multiple installations for GitHub app ID %s but none match credential owner \"%s\". "
-                    + "Configure the repository access strategy for the credential to use one of these owners: %s";
+            "No installation found for GitHub app ID %s and owner \"%s\". Check the owner name and app installation.";
 
     /**
      * When a new {@link AppInstallationToken} is generated, wait this many seconds before continuing.
@@ -296,35 +293,7 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
                 throw new IllegalArgumentException(String.format(ERROR_AUTHENTICATING_GITHUB_APP, appId), e);
             }
 
-            List<GHAppInstallation> appInstallations = app.listInstallations().asList();
-            if (appInstallations.isEmpty()) {
-                throw new IllegalArgumentException(String.format(ERROR_NOT_INSTALLED, appId));
-            }
-            final String ownerOrNull = Util.fixEmpty(owner);
-            final GHAppInstallation appInstallation;
-            if (ownerOrNull == null && appInstallations.size() == 1) {
-                // This case is only used when AccessSpecifiedRepositories.getOwner is empty.
-                appInstallation = appInstallations.get(0);
-            } else {
-                // Use the possibly inferred owner from the context
-                final String ownerOrEmpty =
-                        Util.fixNull(Optional.ofNullable(ownerOrNull).orElse(inferredOwner));
-                Optional<GHAppInstallation> appInstallationOptional = appInstallations.stream()
-                        .filter(installation -> installation
-                                .getAccount()
-                                .getLogin()
-                                .toLowerCase(Locale.ROOT)
-                                .equals(ownerOrEmpty.toLowerCase(Locale.ROOT)))
-                        .findAny();
-                if (appInstallationOptional.isEmpty()) {
-                    String logins = appInstallations.stream()
-                            .map(installation -> installation.getAccount().getLogin())
-                            .collect(Collectors.joining(", "));
-                    throw new IllegalArgumentException(
-                            String.format(ERROR_NO_OWNER_MATCHING, appId, ownerOrEmpty, logins));
-                }
-                appInstallation = appInstallationOptional.get();
-            }
+            GHAppInstallation appInstallation = findAppInstallation(app, owner, inferredOwner, appId);
 
             GHAppCreateTokenBuilder builder = appInstallation.createToken();
             if (!repositories.isEmpty()) {
@@ -356,6 +325,57 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
         } catch (IOException | InterruptedException e) {
             throw new IllegalArgumentException(
                     "Failed to generate GitHub App installation token for app ID " + appId, e);
+        }
+    }
+
+    private static GHAppInstallation findAppInstallation(GHApp app, String owner, String inferredOwner, String appId)
+            throws IOException {
+        boolean explicitOwner = StringUtils.isNotEmpty(owner);
+        String login = explicitOwner ? owner : Util.fixNull(inferredOwner);
+        if (!login.isEmpty()) {
+            // Let GitHub resolve the login. Scanning the entire list for a case-insensitive
+            // match or for diagnostic suggestions can exceed the token generation timeout.
+            GHAppInstallation installation = lookupInstallationByOwner(app, login);
+            if (installation != null) {
+                return installation;
+            }
+            if (explicitOwner) {
+                throw new IllegalArgumentException(String.format(ERROR_NO_OWNER_MATCHING, appId, login));
+            }
+        }
+
+        // Without an explicit owner, preserve the single-installation shortcut even if the
+        // inferred owner did not match. A second installation is enough to rule it out.
+        var installations = app.listInstallations().iterator();
+        if (!installations.hasNext()) {
+            throw new IllegalArgumentException(String.format(ERROR_NOT_INSTALLED, appId));
+        }
+        GHAppInstallation first = installations.next();
+        if (!installations.hasNext()) {
+            return first;
+        }
+        if (!login.isEmpty()) {
+            throw new IllegalArgumentException(String.format(ERROR_NO_OWNER_MATCHING, appId, login));
+        }
+        throw new IllegalArgumentException("Found multiple installations for GitHub app ID " + appId
+                + ". Configure an owner in the repository access strategy for the credential.");
+    }
+
+    /**
+     * Looks up the installation for an owner directly, without paging through the app's
+     * installation list. An owner can be either an organization or a user account, so this tries
+     * both; {@code null} means neither matched.
+     */
+    private static GHAppInstallation lookupInstallationByOwner(GHApp app, String owner) throws IOException {
+        try {
+            return app.getInstallationByOrganization(owner);
+        } catch (GHFileNotFoundException e) {
+            // Not an organization account; fall through to try it as a user account.
+        }
+        try {
+            return app.getInstallationByUser(owner);
+        } catch (GHFileNotFoundException e) {
+            return null;
         }
     }
 
@@ -861,15 +881,12 @@ public class GitHubAppCredentials extends BaseStandardCredentials implements Sta
                 if (owner == null || owner.isEmpty()) {
                     GitHub gitHubApp = TokenProvider.createTokenRefreshGitHub(
                             appID, privateKey, gitHubAppCredential.actualApiUri());
-                    List<GHAppInstallation> appInstallations =
-                            gitHubApp.getApp().listInstallations().toList();
-                    if (appInstallations.size() > 1) {
-                        // Just pick the owner of the first installation, so we have a valid
-                        // owner to create an access token for testing the connection.
-                        inferredOwner = appInstallations.get(0).getAccount().getLogin();
-                    } else {
-                        inferredOwner = StringUtils.EMPTY;
-                    }
+                    var installations = gitHubApp.getApp().listInstallations().iterator();
+                    GHAppInstallation first = installations.hasNext() ? installations.next() : null;
+                    // For multiple installations, test with the first owner. No need to fetch the rest.
+                    inferredOwner = first != null && installations.hasNext()
+                            ? first.getAccount().getLogin()
+                            : StringUtils.EMPTY;
                 } else {
                     inferredOwner = owner;
                 }

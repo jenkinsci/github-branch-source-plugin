@@ -114,6 +114,13 @@ public class GithubAppCredentialsTest extends AbstractGitHubWireMockTest {
                 .willReturn(aResponse()
                         .withHeader("Content-Type", "application/json; charset=utf-8")
                         .withBodyFile("../AppCredentials/files/body-mapping-githubapp-installations-multiple.json")));
+        // appCredentials below is deliberately configured with owner "cloudBeers" (mixed case)
+        // to exercise GitHub's own case-insensitive owner resolution, which this single-call
+        // lookup relies on instead of listing every installation.
+        githubApi.stubFor(get(urlEqualTo("/orgs/cloudBeers/installation"))
+                .willReturn(aResponse()
+                        .withHeader("Content-Type", "application/json; charset=utf-8")
+                        .withBodyFile("../AppCredentials/files/body-mapping-githubapp-installation-cloudbeers.json")));
 
         final String scenarioName = "credentials-accesstoken";
 
@@ -494,7 +501,7 @@ public class GithubAppCredentialsTest extends AbstractGitHubWireMockTest {
             assertThat(
                     expected.getMessage(),
                     is(
-                            "Found multiple installations for GitHub app ID 54321 but none match credential owner \"\". Configure the repository access strategy for the credential to use one of these owners: cloudbeers, bogus"));
+                            "Found multiple installations for GitHub app ID 54321. Configure an owner in the repository access strategy for the credential."));
         } finally {
             GitHubAppCredentials.AppInstallationToken.NOT_STALE_MINIMUM_SECONDS = notStaleSeconds;
             logRecorder.doClear();

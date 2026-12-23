@@ -27,7 +27,9 @@ package org.jenkinsci.plugins.github_branch_source;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
 import static org.junit.Assert.assertEquals;
@@ -660,10 +662,11 @@ public class GitHubSCMNavigatorTest extends AbstractGitHubWireMockTest {
                 .willReturn(aResponse()
                         .withHeader("Content-Type", "application/json")
                         .withBody("{\"id\":54321,\"name\":\"test-app\"}")));
-        githubApi.stubFor(get(urlEqualTo("/app/installations"))
-                .willReturn(aResponse()
-                        .withHeader("Content-Type", "application/json")
-                        .withBody("[{\"id\":654321,\"account\":{\"login\":\"corp\"},\"app_id\":54321}]")));
+        // An explicit owner that misses both direct lookups must not trigger an installation scan.
+        githubApi.stubFor(get(urlEqualTo("/orgs/org-or-user-without-app/installation"))
+                .willReturn(aResponse().withStatus(404)));
+        githubApi.stubFor(get(urlEqualTo("/users/org-or-user-without-app/installation"))
+                .willReturn(aResponse().withStatus(404)));
         GitHubAppCredentials appCredentials = GitHubApp.createCredentials("test-app-creds");
         appCredentials.setApiUri(githubApi.baseUrl());
         // And using a owner that doesn't have the application installed
@@ -673,7 +676,7 @@ public class GitHubSCMNavigatorTest extends AbstractGitHubWireMockTest {
         // When creating a SCMNavigator and calling afterSave
         navigator = navigatorForRepoOwner("corp", appCredentials.getId());
         assertDoesNotThrow(() -> navigator.afterSave(Mockito.mock(SCMNavigatorOwner.class)));
-        // Then no exception
+        githubApi.verify(0, getRequestedFor(urlPathEqualTo("/app/installations")));
     }
 
     private SCMSourceObserver getObserver(Collection<String> names) {
