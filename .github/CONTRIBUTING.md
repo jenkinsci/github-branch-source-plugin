@@ -3,7 +3,7 @@ Community pull requests are encouraged and welcomed! Following are some guidelin
 
 ## Getting started
 For information on contributing to Jenkins in general, check out the 
-[Beginner's Guide](https://wiki.jenkins-ci.org/display/JENKINS/Beginners+Guide+to+Contributing) to contributing to 
+[Participate and Contribute](https://www.jenkins.io/participate/) guide to contributing to 
 Jenkins. Also, please make sure to read the [Jenkins Code of Conduct](https://jenkins.io/project/conduct/). The main 
 [jenkins.io website](https://jenkins.io/doc/developer) has lots of information about developing and extending Jenkins, 
 including several [how-to guides](https://jenkins.io/doc/developer/guides/) about plugin development.
@@ -41,31 +41,34 @@ Please use human-readable commit messages. When your code is being reviewed, a c
 If your PR relies on open PRs in other plugins, please include references to them in your 
 PR. This makes it easy for reviewers to navigate between all of the relevant PRs.
 
-## Associating changes with existing Jira issues
+## Associating changes with existing issues
 
-If your PR is in response to an existing issue (bug, improvement, etc) in 
-[the Jenkins JIRA](https://issues.jenkins-ci.org/secure/Dashboard.jspa), include the issue 
-key in the subject line, with `[` `]` square brackets surrounding it. For example,
-`[JENKINS-12345] Improve GitHub Branch Source with fluxCapacitor module`. This keeps the issue 
-easy to see in what can become a long list of PRs.
+This plugin tracks issues in 
+[GitHub issues](https://github.com/jenkinsci/github-branch-source-plugin/issues). If your PR is in 
+response to an existing issue (bug, improvement, etc), reference it in the PR description with a 
+[closing keyword](https://docs.github.com/en/issues/tracking-your-work-with-issues/using-issues/linking-a-pull-request-to-an-issue), 
+for example `Fixes #1234`, so that the issue is linked and closed when the PR is merged. Older issues 
+that were reported in Jira before the plugin moved to GitHub issues can still be referenced by their 
+key, for example `[JENKINS-12345]`.
 
-## Creating a new Jira issue for your contribution
+## Creating a new issue for your contribution
 
-When proposing new features or enhancements, potential contributors should file a Jira issue first, 
+When proposing new features or enhancements, potential contributors should 
+[open a GitHub issue](https://github.com/jenkinsci/github-branch-source-plugin/issues/new/choose) first, 
 describing their proposed changes and potential implementation details. Consensus can be reached in 
-the Jira issue before the PR is filed. This prevents surprising plugin maintainers, and prevents 
+the issue before the PR is filed. This prevents surprising plugin maintainers, and prevents 
 contributors from having large amounts of work refused.
 
-Trivial changes might not warrant filing a Jira issue; although there is no harm in filing 
+Trivial changes might not warrant opening an issue; although there is no harm in opening 
 one anyway. Larger changes, which have noticeable impact on your fellow users and developers, 
-should always have a Jira issue filed for them. This Jira issue serves as a centralized 
+should always have an issue opened for them. This issue serves as a centralized 
 location for discussion about the change. 
 
 To give a sense of what constitutes a trivial change versus a larger one, here are some examples. 
 This is not intended to be an all-inclusive list, but it should give an idea:
 
-| Trivial Changes, no Jira needed | Larger Changes, file a Jira   | 
-| --------------------------------|-------------------------------|
+| Trivial Changes, no issue needed | Larger Changes, open an issue | 
+| ---------------------------------|-------------------------------|
 | Additional test coverage        | Entirely new functionality    |
 | Spelling, Grammar, other typos  | API Changes                   |
 | Edits to inline help            | New or updated dependencies   |
@@ -84,8 +87,8 @@ your reviewers know what's already been done.
 
 Once submitted, your change will be built, and the plugin's tests will get run, on 
 [ci.jenkins.io](https://ci.jenkins.io). GitHub will be notified of the results of this build, 
-so you don't need to follow up and look for yourself. Your changes will be tested with combinations 
-of Java 8 and 11, on Linux and Windows.
+so you don't need to follow up and look for yourself. Your changes will be tested on Linux and Windows 
+with the Java versions configured in the plugin's `Jenkinsfile`.
 
 ## The code review process
 

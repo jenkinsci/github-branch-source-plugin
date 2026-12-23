@@ -1,13 +1,12 @@
 # Description
 
-A brief summary describing the changes in this pull request. See 
-[JENKINS-XXXXX](https://issues.jenkins-ci.org/browse/JENKINS-XXXXX) for further information. 
+A brief summary describing the changes in this pull request. Fixes #XXXX. 
 
 <!--
 In the lists below, fill in the empty checkboxes [ ] with checks by replacing the space with an x, like [x].
 -->
 # Submitter checklist
-- [ ] Link to JIRA ticket in description, if appropriate.
+- [ ] Link to the GitHub issue in description, if appropriate.
 - [ ] Change is code complete and matches issue description
 - [ ] Automated tests have been added to exercise the changes
 - [ ] Reviewer's manual test instructions provided in PR description. See Reviewer's first task below.
